@@ -17,20 +17,15 @@ PGHOST="$PWD/../.guardlink" PGPORT=5432 DATABASE_URL=postgresql+psycopg:///guard
 
 ## Дополнительный запуск через Docker Compose
 
-Для Docker Compose нужны Docker Engine и плагин Compose v2 либо новее. Для нативного запуска нужны Python 3.12+, `uv`, PostgreSQL и Node.js 24 LTS. Выполняйте команды из локального каталога GuardLink с исходниками.
+Установка Docker и запуск GuardLink описаны в README для [Windows](../README.md#windows) и [Linux](../README.md#linux). Для запуска без Docker нужны Python 3.12, `uv`, PostgreSQL и Node.js 24. Команды выполняйте из каталога GuardLink с файлом `compose.yaml`.
+
+После запуска проверьте состояние контейнеров и доступность API:
 
 ```bash
-cp .env.example .env
-openssl rand -hex 24
-```
-
-Укажите вывод `openssl` в значении `POSTGRES_PASSWORD` файла `.env`.
-
-```bash
-docker compose up -d --build
 docker compose ps -a
-curl --fail http://127.0.0.1:8080/api/health
 ```
+
+Ответ `{"status":"ok"}` по адресу [`/api/health`](http://127.0.0.1:8080/api/health) подтверждает готовность API и базы данных.
 
 Интерфейс доступен по адресу [http://127.0.0.1:8080](http://127.0.0.1:8080). Контейнер `migrate` применяет Alembic перед стартом API. PostgreSQL хранит данные в именованном томе. Изменение переменных `POSTGRES_DB`, `POSTGRES_USER` и `POSTGRES_PASSWORD` применяется при инициализации нового тома. Для существующей базы меняйте параметры отдельными командами PostgreSQL и обновляйте конфигурацию приложения.
 

@@ -32,7 +32,45 @@ git clone https://github.com/falvah/GuardLink.git guardlink-repo
 cd guardlink-repo/GuardLink
 ```
 
-**На Arch Linux** откройте каталог со скриптом `start.sh` и выполните:
+Выполняйте команды из каталога, где находятся `compose.yaml` и `start.sh`.
+
+### Windows
+
+Установите и запустите [Docker Desktop для Windows](https://docs.docker.com/desktop/setup/install/windows-install/) с движком WSL 2. Откройте PowerShell в каталоге проекта:
+
+```powershell
+docker compose version
+
+if (-not (Test-Path .env)) {
+    $bytes = New-Object byte[] 24
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $password = [BitConverter]::ToString($bytes).Replace('-', '')
+    (Get-Content .env.example) -replace '^POSTGRES_PASSWORD=.*$', "POSTGRES_PASSWORD=$password" |
+        Set-Content -Encoding ASCII .env
+}
+
+docker compose up -d --build
+```
+
+### Linux
+
+Установите [Docker Engine для своего дистрибутива](https://docs.docker.com/engine/install/), [плагин Docker Compose](https://docs.docker.com/compose/install/linux/) и OpenSSL. Запустите Docker и выполните в терминале:
+
+```bash
+docker compose version
+
+if [ ! -f .env ]; then
+    password=$(openssl rand -hex 24) &&
+        sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$password/" .env.example > .env
+fi
+
+docker compose up -d --build
+```
+
+После запуска через Compose откройте [GuardLink на порту 8080](http://127.0.0.1:8080). Для остановки выполните `docker compose down`. PostgreSQL хранит данные в томе Docker.
+
+### Arch Linux без Docker
 
 ```bash
 sudo pacman -S --needed postgresql nodejs npm uv
@@ -43,7 +81,7 @@ sudo pacman -S --needed postgresql nodejs npm uv
 
 При первом запуске нужен интернет для установки зависимостей. Скрипт применяет миграции и хранит локальную базу PostgreSQL в `.guardlink/`. Остановить сервис можно сочетанием **Ctrl+C**.
 
-**Для Docker** используйте [инструкцию запуска через Compose](GuardLink/docs/reference.md#дополнительный-запуск-через-docker-compose). Там же описаны [подключение своей базы](GuardLink/docs/reference.md#подключение-к-своей-базе-postgresql) и [создание администратора](GuardLink/docs/reference.md#администратор-учебного-стенда).
+Для запуска без Docker на других дистрибутивах Linux смотрите [подключение своей базы и ручной запуск](GuardLink/docs/reference.md#подключение-к-своей-базе-postgresql). В справочнике также описаны [проверка запуска Compose](GuardLink/docs/reference.md#дополнительный-запуск-через-docker-compose) и [создание администратора](GuardLink/docs/reference.md#администратор-учебного-стенда).
 
 ## Как работает проверка
 
