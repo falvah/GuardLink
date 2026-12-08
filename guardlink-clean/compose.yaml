@@ -1,0 +1,76 @@
+x-backend: &backend
+  build: ./backend
+  environment: &backend-env
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-guardlink}:${POSTGRES_PASSWORD:?Set a URL-safe POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-guardlink}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-http://127.0.0.1:8080,http://localhost:8080}
+    SESSION_HOURS: ${SESSION_HOURS:-168}
+    HTTP_PROXY: ${HTTP_PROXY:-}
+    HTTPS_PROXY: ${HTTPS_PROXY:-}
+    ALL_PROXY: ${ALL_PROXY:-}
+    NO_PROXY: ${NO_PROXY:-}
+  networks: [guardlink]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-guardlink}
+      POSTGRES_DB: ${POSTGRES_DB:-guardlink}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [guardlink]
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      FORWARDED_ALLOW_IPS: ${GUARDLINK_WEB_IP:-172.30.78.2}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${GUARDLINK_BIND:-127.0.0.1}:${GUARDLINK_PORT:-8080}:8080"
+    networks:
+      guardlink:
+        ipv4_address: ${GUARDLINK_WEB_IP:-172.30.78.2}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+networks:
+  guardlink:
+    ipam:
+      config:
+        - subnet: ${GUARDLINK_SUBNET:-172.30.78.0/28}
+          ip_range: ${GUARDLINK_DYNAMIC_RANGE:-172.30.78.8/29}
+
+volumes:
+  postgres_data:
