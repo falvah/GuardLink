@@ -216,3 +216,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# GuardLink local configuration and artifacts
+.env.*
+!.env.example
+node_modules/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Local PostgreSQL data and logs
+.guardlink/
+.guardlink-demo/
+
+# Application source, distinct from generated Python lib directories
+!frontend/src/lib/

@@ -1,0 +1,68 @@
+name: GuardLink CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install PostgreSQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql libpq-dev
+          pg_config --bindir >> "$GITHUB_PATH"
+      - name: Build frontend and set up browser tests
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps firefox
+      - name: Check backend and browser flows
+        env:
+          GUARDLINK_E2E_ADMIN_EMAIL: moderator@example.com
+        run: |
+          log="$RUNNER_TEMP/guardlink.log"
+          ./start.sh > "$log" 2>&1 &
+          stand_pid=$!
+          cleanup() {
+            if [ "$?" -ne 0 ]; then
+              cat "$log"
+            fi
+            kill "$stand_pid" 2>/dev/null || true
+            wait "$stand_pid" || true
+          }
+          trap cleanup EXIT
+
+          curl --fail --silent --show-error --retry 60 --retry-delay 2 --retry-all-errors --max-time 2 http://127.0.0.1:5173/api/health
+          export PGHOST="$PWD/.guardlink" PGPORT=5432
+          export DATABASE_URL=postgresql+psycopg:///guardlink
+          export GUARDLINK_TEST_DATABASE_URL=postgresql+psycopg:///guardlink_test
+          createdb guardlink_test
+
+          browser_password="$(openssl rand -hex 18)"
+          printf '::add-mask::%s\n' "$browser_password"
+          export GUARDLINK_E2E_ADMIN_PASSWORD="$browser_password"
+          (
+            cd backend
+            uv run --locked ruff check
+            uv run --locked ruff format --check
+            uv run --locked alembic check
+            uv run --locked pytest -q
+            printf '%s\n' "$browser_password" | .venv/bin/python -m guardlink admin moderator "$GUARDLINK_E2E_ADMIN_EMAIL"
+          )
+          npm --prefix frontend run test:e2e
