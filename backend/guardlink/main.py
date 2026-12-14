@@ -1,7 +1,4 @@
-import asyncio
 import logging
-from contextlib import asynccontextmanager
-from threading import Event
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,22 +11,8 @@ from .api import account, admin, auth, checks, threats
 from .config import settings
 from .security.middleware import SecurityMiddleware
 from .security.sessions import DB
-from .services.feeds import refresh_periodically
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    stop = Event()
-    updates = asyncio.create_task(refresh_periodically(stop))
-    try:
-        yield
-    finally:
-        stop.set()
-        await updates
-
 
 app = FastAPI(
-    lifespan=lifespan,
     title="GuardLink API",
     version="1.0.0",
     docs_url=None,

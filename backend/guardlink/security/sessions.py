@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import get_db
 from ..models import LoginSession, User
-from ..services.progress import lock_user
+from ..repositories.queries import lock_user
 
 DB = Annotated[Session, Depends(get_db)]
 SESSION_COOKIE = "guardlink_session"

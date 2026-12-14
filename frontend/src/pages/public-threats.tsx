@@ -14,7 +14,7 @@ export function PublicThreats() {
   const result = useApi<Page<Threat>>('/threats?' + queryString({ q, type, sort, page }), true)
   return <div className="container standard-page">
     <div className="page-symbol"><Database size={25} /></div>
-    <PageIntro title="База угроз" description="Подтверждённые модераторами записи. Адреса обезврежены, параметры и пути скрыты." />
+    <PageIntro title="База угроз" description="Опубликованные записи GuardLink. Адреса обезврежены, параметры и пути скрыты." />
     <TablePanel>
       <div className="toolbar">
         <SearchField value={q} onChange={(value) => { setQ(value); setPage(1) }} label="Поиск по домену" placeholder="Поиск по домену" />

@@ -30,6 +30,12 @@ test('public navigation, URL analysis, mobile layout and theme', async ({ page }
   await page.getByRole('combobox', { name: 'Тип угрозы' }).selectOption('malware')
   await expect(page.getByRole('table').or(page.getByText('Угрозы не найдены', { exact: true }))).toBeVisible()
   await page.getByRole('link', { name: 'Проверка ссылок' }).click()
+  await page.getByRole('textbox', { name: 'Адрес для проверки' }).fill('https://nasa.gov/')
+  await page.getByRole('button', { name: 'Проверить', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Локальная проверка' })).toBeVisible()
+  await expect(page.getByText('Федеральный реестр .gov', { exact: true })).toBeVisible()
+  await expect(page.getByText('Архив внешних источников этой проверки')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Новая проверка' }).click()
   await page.getByRole('textbox', { name: 'Адрес для проверки' }).fill('http://8.8.8.8/verify/%40')
   await page.getByRole('button', { name: 'Проверить', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Результат проверки' })).toBeVisible()
@@ -101,6 +107,7 @@ test('dashboard history, reports, achievements, settings and logout', async ({ p
   await expect(page.getByRole('status')).toContainText('Настройки сохранены')
   await page.getByRole('link', { name: 'Обзор', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Активность' })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Количество проверок по дням' }).getByRole('listitem')).toHaveCount(7)
   await capture(page, 'dashboard')
   await page.getByRole('button', { name: 'Выйти', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Личный кабинет', exact: true })).toBeVisible()
@@ -203,7 +210,12 @@ test('invalid input can be corrected without losing the form', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Результат проверки' })).toBeVisible()
 })
 
-test('all sources, dates and coverage are shown without a configuration step', async ({ page }) => {
+test('local report shows its scope without making third-party requests', async ({ page }) => {
+  const visitedOrigins = new Set<string>()
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.protocol === 'http:' || url.protocol === 'https:') visitedOrigins.add(url.origin)
+  })
   await page.goto('/')
   await expect(page.locator('.scan-form select')).toHaveCount(0)
   await page.getByRole('textbox', { name: 'Адрес для проверки' }).fill('example.com')
@@ -213,16 +225,12 @@ test('all sources, dates and coverage are shown without a configuration step', a
   const report = await (await response).json()
   await expect(page.getByRole('heading', { name: 'Результат проверки' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Причины оценки' })).toBeVisible()
-  await expect(page.getByText('Это не гарантирует безопасность ссылки.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Содержимое страницы остаётся за пределами анализа.', { exact: false })).toBeVisible()
   await expect(page.getByText('База GuardLink', { exact: true })).toBeVisible()
-  await expect(page.getByText('Эвристика URL', { exact: true })).toBeVisible()
-  expect(report.sources.map((row: { name: string }) => row.name)).toEqual(['OpenPhish', 'Phishing.Database'])
-  for (const source of report.sources) {
-    const row = page.locator('.source-list > div', { hasText: source.name })
-    await expect(row).toContainText(source.updated_at ? 'Обновлено' : 'Дата обновления отсутствует')
-    if (source.cached) await expect(row).toContainText('Сохранённая копия')
-  }
-  if (report.sources.some((row: { status: string }) => row.status === 'no_feed')) {
-    await expect(page.getByText('Покрытие ограничено', { exact: false })).toBeVisible()
-  }
+  await expect(page.getByText('Анализ адреса', { exact: true })).toBeVisible()
+  await expect(page.getByText('Домен отсутствует в каталоге официальных адресов.')).toBeVisible()
+  const localRow = page.locator('.source-list > div', { hasText: 'База GuardLink' })
+  await expect(localRow).toContainText(report.local_updated_at ? 'Обновлено' : 'Дата обновления отсутствует')
+  expect(report.sources).toEqual([])
+  expect([...visitedOrigins]).toEqual([new URL(page.url()).origin])
 })

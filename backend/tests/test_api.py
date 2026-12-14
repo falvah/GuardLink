@@ -1,6 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, Event
+from threading import Barrier
 
 from argon2 import PasswordHasher
 from sqlalchemy import delete, func, select, update
@@ -10,7 +10,7 @@ from guardlink.api import auth as auth_api
 from guardlink.config import settings
 from guardlink.models import LoginSession, Threat, ThreatReward, UrlCheck, User, UserAchievement
 from guardlink.security.sessions import SESSION_COOKIE, digest
-from guardlink.services import check_pipeline
+from guardlink.services import analysis, check_pipeline
 from guardlink.services.moderation import moderate
 
 PASSWORD = "fixture-password-only"
@@ -57,13 +57,49 @@ def test_phishing_signals_are_saved_in_report(clients):
     result = response.json()
 
     saved = client.get(f"/api/checks/{result['id']}").json()
-    assert saved["risk_score"] == 44
-    assert saved["risk"] == "moderate"
+    assert saved["risk_score"] == 59
+    assert saved["risk"] == "high"
     assert {reason["code"]: reason["contribution"] for reason in saved["reasons"]} == {
         "brand_subdomain": 24,
+        "combined": 15,
         "lure_phrase": 10,
         "redirect": 10,
     }
+
+
+def test_check_rolls_back_if_it_cannot_build_the_report(clients, postgres, monkeypatch):
+    def broken_detail(*args):
+        raise RuntimeError("Cannot build the report")
+
+    monkeypatch.setattr(analysis, "check_detail", broken_detail)
+    response = clients().post(
+        "/api/checks", json={"url": "https://example.org/"}, headers={"Accept": "application/x-ndjson"}
+    )
+    assert response.status_code == 201
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[0]["step"] == "database"
+    assert events[-1] == {"error": "Не удалось завершить проверку."}
+    with postgres() as db:
+        assert db.scalar(select(func.count()).select_from(UrlCheck)) == 0
+
+
+def test_official_domain_match_keeps_url_threat_evidence(clients, postgres):
+    member, admin = clients(), clients()
+    make_admin(admin, postgres)
+    register(member)
+    url = "https://www.expobank.ru/verify"
+    listed = scan(member, url).json()
+    assert listed["website"]["catalog_domain"] == "expobank.ru"
+    assert listed["website"]["catalog_source"] == "bank_of_russia"
+    assert listed["risk_score"] == 7
+    assert scan(member, "https://expobank.ru.example.org/").json()["website"]["catalog_domain"] is None
+    assert scan(member, "https://nasa.gov/").json()["website"]["catalog_source"] == "cisa"
+
+    identifier = report(member, listed["id"]).json()["id"]
+    assert admin.patch(f"/api/admin/threats/{identifier}", json={"status": "confirmed"}).status_code == 200
+    matched = scan(member, url).json()
+    assert matched["website"]["catalog_domain"] == "expobank.ru"
+    assert matched["risk_score"] == 95
 
 
 def test_auth_access_and_csrf(clients, postgres):
@@ -285,7 +321,7 @@ def test_guest_analysis_privacy_and_history(clients):
     result = scan(guest, "https://example.com/p?token=private#hidden")
     assert result.status_code == 201
     data = result.json()
-    assert [source["status"] for source in data["sources"]] == ["no_feed", "no_feed"]
+    assert data["sources"] == []
     assert data["url"] == "hxxps://example[.]com/p?…"
     assert guest.get(f"/api/checks/{data['id']}").status_code == 200
     assert clients().get(f"/api/checks/{data['id']}").status_code == 404
@@ -522,156 +558,54 @@ def test_private_routes_enforce_roles(clients):
     assert guest.post(f"/api/checks/{check_id}/repeat", json={}).status_code == 404
 
 
-def test_stream_and_feed_import(clients, postgres, monkeypatch):
-    from datetime import UTC, datetime, timedelta
+def test_local_checks_ignore_archived_feed_membership_and_keep_report_history(
+    clients, postgres, monkeypatch
+):
+    from datetime import UTC, datetime
+    from socket import getaddrinfo
 
-    import httpx
+    from guardlink.models import CheckFeedResult, CheckReason, FeedUrl
+    from guardlink.repositories.queries import get_or_create_url
 
-    from guardlink.models import FeedSource
-    from guardlink.services import feeds
-
-    member, admin = clients(), clients()
-    make_admin(admin, postgres)
-    register(member)
-    target = "https://login.example/verify"
-    existing = scan(member, target).json()
-    identifier = report(member, existing["id"]).json()["id"]
-
-    calls = []
-
-    def fixture_download(url, *, stop=None):
-        calls.append(url)
-        if url == feeds.FEEDS[0].urls[0]:
-            raise httpx.ConnectError("source unavailable")
-        return {target}
-
-    monkeypatch.setattr(feeds, "download", fixture_download)
-    for feed in feeds.FEEDS:
-        feeds.refresh(feed)
-        feeds.refresh(feed)
-    assert calls == [*feeds.FEEDS[0].urls, feeds.FEEDS[1].urls[0]]
+    target = "https://example.org/login"
+    now = datetime.now(UTC)
     with postgres.begin() as db:
-        for feed in feeds.FEEDS:
-            source = db.get(FeedSource, feed.code)
-            source.updated_at -= timedelta(days=2)
-            source.attempted_at = source.updated_at
+        url_id = get_or_create_url(db, target)
+        db.add(FeedUrl(source="openphish", url_id=url_id))
 
-    response = member.post("/api/checks", json={"url": target}, headers={"Accept": "application/x-ndjson"})
-    assert response.status_code == 201
-    events = [json.loads(line) for line in response.iter_lines()]
-    assert {event["step"] for event in events[:-1]} == {"database", "heuristics"}
-    result = events[-1]["result"]
-    assert result["risk_score"] == 95
-    assert {row["code"] for row in result["sources"]} == {"openphish", "phishing_database"}
-    assert all(row["status"] == "match" and row["updated_at"] for row in result["sources"])
+    external_lookups = []
 
-    def offline(_url, *, stop=None):
-        raise httpx.ConnectError("offline")
+    def watch_lookup(host, *args, **kwargs):
+        external_lookups.append(host)
+        return getaddrinfo(host, *args, **kwargs)
 
-    monkeypatch.setattr(feeds, "download", offline)
-    with postgres.begin() as db:
-        for feed in feeds.FEEDS:
-            db.get(FeedSource, feed.code).attempted_at = datetime.now(UTC) - timedelta(days=2)
-    for feed in feeds.FEEDS:
-        feeds.refresh(feed)
+    monkeypatch.setattr("socket.getaddrinfo", watch_lookup)
+    with clients() as member:
+        register(member)
+        response = member.post(
+            "/api/checks", json={"url": target}, headers={"Accept": "application/x-ndjson"}
+        )
+        assert response.status_code == 201
+        events = [json.loads(line) for line in response.iter_lines()]
+        assert [event["step"] for event in events[:-1]] == ["database", "heuristics"]
+        result = events[-1]["result"]
+        assert result["risk_score"] == 7 and result["sources"] == []
 
-    assert report(member, result["id"]).status_code == 409
-    assert admin.patch(f"/api/admin/threats/{identifier}", json={"status": "confirmed"}).status_code == 200
-    assert member.get("/api/me/rewards").json()["items"] == []
-    overview = member.get("/api/me/overview").json()
-    assert overview["confirmed"] == 1 and overview["level"]["xp"] == 0
-    overlap = scan(member, target).json()
-    assert overlap["local_status"] == "confirmed" and overlap["risk_score"] == 95
-    assert sum(item["contribution"] for item in overlap["reasons"]) == 95
-    assert all(row["status"] == "match" and row["cached"] for row in overlap["sources"])
-    assert [row["updated_at"] for row in overlap["sources"]] == [
-        row["updated_at"] for row in result["sources"]
-    ]
-    archived = member.get(f"/api/checks/{existing['id']}").json()
-    assert all(row["status"] == "no_feed" for row in archived["sources"])
-    assert admin.get("/api/threats").json()["items"] == []
+        with postgres.begin() as db:
+            check = db.get(UrlCheck, result["id"])
+            check.risk_score = 95
+            db.add(CheckFeedResult(check_id=check.id, source="openphish", status="match", updated_at=now))
+            db.add(
+                CheckReason(
+                    check_id=check.id, reason_code="openphish", description="Архив", score_contribution=88
+                )
+            )
 
-
-def test_active_feed_replaces_only_its_membership_and_keeps_old_reports(clients, postgres):
-    from guardlink.services import feeds
-
-    client = clients()
-    register(client)
-    removed = "https://example.org/removed"
-    kept = "https://example.org/retained"
-    new = "https://example.org/new"
-    with postgres.begin() as db:
-        feeds.import_urls(db, feeds.ACTIVE_FEED, {removed, kept})
-        feeds.import_urls(db, "openphish", {kept})
-    before = scan(client, removed).json()
-    assert before["risk_score"] == 95
-
-    with postgres.begin() as db:
-        assert feeds.import_urls(db, feeds.ACTIVE_FEED, {kept, new}) == 1
-        assert feeds.import_urls(db, feeds.ACTIVE_FEED, {kept, new}) == 0
-    after = scan(client, removed).json()
-    assert after["risk_score"] == 0
-    assert [source["status"] for source in after["sources"]] == ["no_match", "no_match"]
-    assert client.get(f"/api/checks/{before['id']}").json()["sources"] == before["sources"]
-    assert scan(client, kept).json()["risk_score"] == 95
-    assert report(client, after["id"]).status_code == 201
-
-
-def test_suspicious_active_feed_is_kept_and_retried(postgres, monkeypatch):
-    from datetime import UTC, datetime, timedelta
-
-    from guardlink.models import FeedSource, FeedUrl
-    from guardlink.services import feeds
-
-    feed = next(feed for feed in feeds.FEEDS if feed.code == feeds.ACTIVE_FEED)
-    snapshot = {f"https://example.org/{number}" for number in range(100)}
-    with postgres.begin() as db:
-        feeds.import_urls(db, feed.code, snapshot)
-        db.get(FeedSource, feed.code).updated_at = datetime.now(UTC) - timedelta(days=2)
-    calls = []
-
-    def incomplete(url, *, stop=None):
-        calls.append(url)
-        return {"https://example.org/0"}
-
-    monkeypatch.setattr(feeds, "download", incomplete)
-    feeds.refresh(feed)
-    feeds.refresh(feed)
-    assert calls == list(feed.urls)
-    with postgres.begin() as db:
-        source = db.get(FeedSource, feed.code)
-        assert source.updated_at < source.attempted_at
-        assert db.scalar(select(func.count()).select_from(FeedUrl)) == 100
-        source.attempted_at -= timedelta(minutes=16)
-
-    monkeypatch.setattr(feeds, "download", lambda url, *, stop=None: snapshot)
-    feeds.refresh(feed)
-    with postgres() as db:
-        source = db.get(FeedSource, feed.code)
-        assert source.updated_at > source.attempted_at
-
-
-def test_stopped_feed_refresh_can_retry_immediately(postgres, monkeypatch):
-    from guardlink.models import FeedSource
-    from guardlink.services import feeds
-
-    feed = feeds.FEEDS[0]
-    stop = Event()
-    calls = []
-
-    def interrupted_download(url, *, stop=None):
-        calls.append(url)
-        stop.set()
-        return {"https://example.com/"}
-
-    monkeypatch.setattr(feeds, "download", interrupted_download)
-    feeds.refresh(feed, stop)
-    assert calls == [feed.urls[0]]
-    with postgres() as db:
-        source = db.get(FeedSource, feed.code)
-        assert source.attempted_at is None and source.updated_at is None
-
-    monkeypatch.setattr(feeds, "download", lambda url, *, stop=None: {"https://example.com/"})
-    feeds.refresh(feed)
-    with postgres() as db:
-        assert db.get(FeedSource, feed.code).updated_at is not None
+        archived = member.get(f"/api/checks/{result['id']}").json()
+        assert archived["risk_score"] == 95
+        assert [source["status"] for source in archived["sources"]] == ["match"]
+        assert archived["reasons"][-1]["source"] == "OpenPhish"
+        repeated = member.post(f"/api/checks/{result['id']}/repeat").json()
+        assert repeated["risk_score"] == 7 and repeated["sources"] == []
+        assert report(member, repeated["id"]).status_code == 201
+    assert external_lookups == []

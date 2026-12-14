@@ -48,8 +48,8 @@ if [[ "$(psql -XAt -d postgres -c "SELECT 1 FROM pg_database WHERE datname='guar
     createdb guardlink
 fi
 (cd backend && .venv/bin/alembic upgrade head)
-(cd backend && exec .venv/bin/uvicorn guardlink.main:app --host 127.0.0.1 --port "$api_port" --no-access-log --no-proxy-headers) &
+(cd backend && exec .venv/bin/uvicorn guardlink.main:app --host 127.0.0.1 --port "$api_port" --no-access-log --no-proxy-headers) 9>&- &
 api_pid=$!
-(cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$web_port" --strictPort) &
+(cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$web_port" --strictPort) 9>&- &
 web_pid=$!
 wait -n "$api_pid" "$web_pid"

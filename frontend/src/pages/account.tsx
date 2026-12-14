@@ -1,7 +1,6 @@
 import { Activity, ArrowRight, Award, ChartNoAxesColumn, Flag, LockKeyhole, Radar, RotateCw, ScanLine, Shield, Target } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useState, type CSSProperties, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Empty, ErrorState, Loading, PageIntro, Pagination, Panel, Progress } from '../components/common'
 import { ScanForm } from '../components/scan'
 import { CheckTable, SearchField, TablePanel, ThreatTable } from '../components/tables'
@@ -33,6 +32,17 @@ function AchievementCard({ item }: { item: Achievement }) {
   </article>
 }
 
+function ActivityChart({ days }: { days: Overview['activity'] }) {
+  const maximum = Math.max(1, ...days.map((day) => day.checks))
+  return <ul className="activity-chart" aria-label="Количество проверок по дням">
+    {days.map(({ date, checks }) => <li key={date} style={{ '--bar-height': `${checks / maximum * 100}%` } as CSSProperties}>
+      <span className="activity-count">{numberFormat.format(checks)}</span>
+      <span className="activity-track" aria-hidden="true"><span /></span>
+      <time dateTime={date} aria-label={dateText(date, false, 'UTC')}>{date.slice(8)}</time>
+    </li>)}
+  </ul>
+}
+
 export function Dashboard() {
   const { user } = useAuth()
   const result = useApi<Overview>('/me/overview')
@@ -48,17 +58,7 @@ export function Dashboard() {
         <strong>{numberFormat.format(value)}</strong><small>{name}</small></div>)}</div>
       <div className="dashboard-middle">
         <Panel title="Активность" detail="Количество проверок за последние семь дней (UTC)">
-          <div className="activity-chart">
-            <ResponsiveContainer width="100%" height={200} minWidth={0}>
-              <LineChart data={result.data.activity} margin={{ left: -18, right: 12, top: 10, bottom: 0 }}>
-                <CartesianGrid stroke="var(--border)" vertical={false} strokeDasharray="3 4" />
-                <XAxis dataKey="date" tickFormatter={(value: string) => value.slice(8)} tick={{ fill: 'var(--muted)', fontSize: 12 }} axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fill: 'var(--muted)', fontSize: 12 }} axisLine={false} tickLine={false} />
-                <Tooltip labelFormatter={(value) => String(value)} contentStyle={{ background: 'var(--card)', borderColor: 'var(--border)', borderRadius: 8, color: 'var(--foreground)' }} />
-                <Line name="Проверки" type="monotone" dataKey="checks" stroke="var(--accent)" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <ActivityChart days={result.data.activity} />
         </Panel>
         <LevelCard level={result.data.level} />
       </div>

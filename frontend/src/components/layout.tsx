@@ -20,7 +20,7 @@ function Theme() {
   }}>{light ? <Moon size={18} /> : <Sun size={18} />}</Button>
 }
 
-export function Header() {
+function Header() {
   const { user } = useAuth()
   const [open, setOpen] = useState(false)
   const location = useLocation()

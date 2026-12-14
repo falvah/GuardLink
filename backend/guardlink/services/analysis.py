@@ -1,14 +1,13 @@
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select
+from sqlalchemy import select
 
 from ..models import (
     CheckFeedResult,
     CheckLocalEvidence,
     CheckReason,
-    FeedSource,
-    FeedUrl,
+    OfficialDomain,
     Threat,
     ThreatEvidence,
     ThreatStatus,
@@ -18,9 +17,8 @@ from ..models import (
 from ..repositories.queries import check_rows, current_event, get_or_create_url
 from ..security.sessions import GUEST_ACCESS_AGE, lock_session_user
 from ..security.urls import InvalidURL, defang, normalize
-from .feeds import ACTIVE_FEED, FEEDS
 from .progress import unlock
-from .risk import REASON_META, calculate, risk_level, website_identity
+from .risk import ARCHIVED_FEED_LABELS, REASON_META, calculate, risk_level, website_identity
 
 
 def valid_url(raw: str):
@@ -65,39 +63,17 @@ def database_evidence(db, url: str):
         .where(Url.url == url)
     )
     local_updated_at = db.scalar(select(ThreatStatus.created_at).order_by(ThreatStatus.id.desc()).limit(1))
-    url_id = select(Url.id).where(Url.url == url).scalar_subquery()
-    rows = db.execute(
-        select(FeedSource, FeedUrl.url_id).outerjoin(
-            FeedUrl, and_(FeedUrl.source == FeedSource.code, FeedUrl.url_id == url_id)
-        )
-    )
-    now = datetime.now(UTC)
-    feeds = {feed.code: feed for feed in FEEDS}
-    results = []
-    for source, match in rows:
-        updated = source.updated_at
-        status = "match" if match is not None else "no_match" if updated else "no_feed"
-        cached = updated is not None and (
-            (source.code == ACTIVE_FEED and not source.snapshot_ready)
-            or (source.attempted_at is not None and source.attempted_at > updated)
-            or now - updated > feeds[source.code].interval
-        )
-        results.append(
-            CheckFeedResult(source=source.code, status=status, updated_at=updated, cached=cached)
-        )
-    return event, local_updated_at, results
+    return event, local_updated_at
 
 
 def save_check(db, data, user_id, guest_hash, session_hash, *, local, rules):
     if user_id is not None:
         lock_session_user(db, user_id, session_hash)
     url_id = get_or_create_url(db, data.url)
-    event, local_updated_at, sources = local
-    matched = {result.source for result in sources if result.status == "match"}
+    event, local_updated_at = local
     score, reasons = calculate(
         data,
         confirmed=bool(event and event.status == "confirmed"),
-        matched=matched,
         rules=rules,
     )
     check = UrlCheck(
@@ -111,9 +87,6 @@ def save_check(db, data, user_id, guest_hash, session_hash, *, local, rules):
     db.flush()
     if event:
         db.add(CheckLocalEvidence(check_id=check.id, event_id=event.id))
-    for result in sources:
-        result.check_id = check.id
-    db.add_all(sources)
     db.add_all(
         CheckReason(
             check_id=check.id,
@@ -125,8 +98,9 @@ def save_check(db, data, user_id, guest_hash, session_hash, *, local, rules):
     )
     if user_id is not None:
         unlock(db, user_id)
+    report = check_detail(db, check, db.get(Url, url_id), event)
     db.commit()
-    return check_detail(db, check, db.get(Url, url_id), event)
+    return report
 
 
 def check_summary(check, url, event):
@@ -144,25 +118,19 @@ def check_detail(db, check, url, event):
     evidence = list(
         db.scalars(select(CheckReason).where(CheckReason.check_id == check.id).order_by(CheckReason.id))
     )
-    results = {
-        row.source: row
-        for row in db.scalars(select(CheckFeedResult).where(CheckFeedResult.check_id == check.id))
-    }
-    sources = []
-    for feed in FEEDS:
-        row = results.get(feed.code)
-        sources.append(
-            {
-                "code": feed.code,
-                "name": feed.label,
-                "status": row.status if row else "unknown",
-                "updated_at": row.updated_at if row else None,
-                "cached": row.cached if row else False,
-            }
-        )
+    archived = db.scalars(
+        select(CheckFeedResult)
+        .where(CheckFeedResult.check_id == check.id)
+        .order_by(CheckFeedResult.source.desc())
+    )
     return {
         **check_summary(check, url, event),
-        "website": website_identity(url.url),
+        "website": website_identity(
+            url.url,
+            catalog_lookup=lambda domain: db.scalar(
+                select(OfficialDomain.source).where(OfficialDomain.domain == domain)
+            ),
+        ),
         "reasons": [
             {
                 "code": item.reason_code,
@@ -174,5 +142,14 @@ def check_detail(db, check, url, event):
             for item in evidence
         ],
         "local_updated_at": check.local_updated_at,
-        "sources": sources,
+        "sources": [
+            {
+                "code": row.source,
+                "name": ARCHIVED_FEED_LABELS.get(row.source, row.source),
+                "status": row.status,
+                "updated_at": row.updated_at,
+                "cached": row.cached,
+            }
+            for row in archived
+        ],
     }
