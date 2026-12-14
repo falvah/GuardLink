@@ -6,7 +6,7 @@ import { ErrorState } from './common'
 import { Button } from './ui/button'
 
 const steps: [ScanStep, string][] = [
-  ['database', 'Базы угроз'],
+  ['database', 'Внутренняя база угроз'],
   ['heuristics', 'Признаки фишинга'],
 ]
 

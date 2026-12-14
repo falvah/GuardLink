@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from sqlalchemy import delete, func, or_, select
 
 from ..models import AuditAction, AuditEvent, LoginSession, Threat, ThreatStatus, Url, User
-from ..repositories.queries import get_or_create_url, page, substring, threat_rows
+from ..repositories.queries import get_or_create_url, lock_user, page, substring, threat_rows
 from ..schemas import (
     AdminThreatFilters,
     AdminUserFilters,
@@ -17,9 +17,7 @@ from ..schemas import (
 from ..security.limits import limit
 from ..security.sessions import DB, SESSION_COOKIE, Admin, cookie_hash, lock_session_user, user_view
 from ..services.analysis import check_detail, valid_url, visible_check
-from ..services.feeds import lock_feed_membership
 from ..services.moderation import audit, create_report, event_view, moderate, threat_view
-from ..services.progress import lock_user
 from .threats import service_stats
 
 router = APIRouter(prefix="/admin", tags=["Администрирование"])
@@ -65,7 +63,6 @@ def threats(params: Annotated[AdminThreatFilters, Query()], db: DB, admin: Admin
 @router.post("/threats", status_code=201)
 def manual_report(payload: ManualThreatInput, request: Request, db: DB, admin: Admin):
     actor = lock_admin_write(request, db, admin)
-    lock_feed_membership(db)
     url_id = get_or_create_url(db, valid_url(payload.url).url)
     identifier = create_report(
         db,

@@ -3,10 +3,9 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from ..models import AuditEvent, Threat, ThreatEvidence, ThreatReward, ThreatStatus
-from ..repositories.queries import lock_url
+from ..repositories.queries import lock_url, lock_user
 from ..security.urls import defang
-from .feeds import known_in_feeds, lock_feed_membership
-from .progress import THREAT_XP, lock_user, unlock
+from .progress import THREAT_XP, unlock
 
 
 def audit(db, action, actor_id=None, *, target_id=None):
@@ -14,10 +13,7 @@ def audit(db, action, actor_id=None, *, target_id=None):
 
 
 def create_report(db, url_id, *, reporter_id, actor_id, kind, description, source, check_id=None):
-    lock_feed_membership(db)
     lock_url(db, url_id)
-    if known_in_feeds(db, url_id):
-        raise HTTPException(409, "URL уже известен по импортированной базе угроз.")
     identifier = db.scalar(
         insert(Threat)
         .values(
@@ -44,11 +40,10 @@ def moderate(db, identifier, actor_id, status, comment, published):
     threat = db.get(Threat, identifier)
     if threat is None:
         raise HTTPException(404, "Заявка не найдена.")
-    # Other authenticated writes lock the user before the feed and URL locks.
+    # Other authenticated writes lock the user before locking the URL.
     if status == "confirmed" and threat.reported_by is not None:
         lock_user(db, threat.reported_by)
     url_id = threat.url_id
-    lock_feed_membership(db)
     lock_url(db, url_id)
     previous = db.scalar(
         select(ThreatStatus)
@@ -63,7 +58,7 @@ def moderate(db, identifier, actor_id, status, comment, published):
         threat_id=identifier, status=status, comment=comment, published=published, changed_by=actor_id
     )
     db.add(event)
-    if status == "confirmed" and threat.reported_by is not None and not known_in_feeds(db, url_id):
+    if status == "confirmed" and threat.reported_by is not None:
         reward = db.scalar(
             insert(ThreatReward)
             .values(threat_id=identifier, amount=THREAT_XP)

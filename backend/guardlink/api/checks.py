@@ -56,7 +56,7 @@ async def finish(events):
 
 @router.post("", status_code=201)
 async def create(payload: CheckInput, request: Request, response: Response, db: DB, user: OptionalUser):
-    # Complete the short request transaction before waiting on other sources.
+    # Release the request transaction before the analysis runs in worker threads.
     await run_in_threadpool(limit, request, db, "check", 60, 900)
     data = valid_url(payload.url)
     user_id = user.id if user else None

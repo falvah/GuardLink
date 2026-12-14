@@ -75,9 +75,9 @@ def test_heuristics_and_actual_contributions():
     } <= found
     heuristic, items = calculate(raw, confirmed=False)
     assert heuristic == 50 == sum(item.weight for item in items)
-    score, items = calculate(raw, confirmed=True, matched={"openphish", "phishing_database"})
+    score, items = calculate(raw, confirmed=True)
     assert score == 95 == sum(item.weight for item in items)
-    assert {"openphish", "phishing_database", "local"} <= {item.code for item in items}
+    assert items[-1].code == "local"
     assert calculate(normalize("https://google.com/"), confirmed=False) == (0, [])
     assert normalize("https://пример.рф").hostname.startswith("xn--")
 
@@ -180,7 +180,11 @@ def test_idn_redirect_within_the_same_site():
     ],
 )
 def test_website_identity(raw, domain, catalog_domain):
-    assert website_identity(normalize(raw).url) == {"domain": domain, "catalog_domain": catalog_domain}
+    assert website_identity(normalize(raw).url) == {
+        "domain": domain,
+        "catalog_domain": catalog_domain,
+        "catalog_source": "guardlink" if catalog_domain else None,
+    }
 
 
 def test_official_domains_are_not_mistaken_for_other_brands():

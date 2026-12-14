@@ -29,7 +29,7 @@ export interface Threat {
   url: string
   type: ThreatType
   status: ThreatStatus
-  source: 'community' | 'admin' | 'demo'
+  source: 'community' | 'admin' | 'demo' | 'phishing_db'
   created_at: string
   confirmed_at: string | null
   description?: string
@@ -87,7 +87,7 @@ export interface Reason {
 }
 
 export interface CheckDetail extends Check {
-  website?: { domain: string; catalog_domain: string | null }
+  website?: { domain: string; catalog_domain: string | null; catalog_source?: string | null }
   reasons: Reason[]
   sources: FeedResult[]
   local_updated_at: string | null

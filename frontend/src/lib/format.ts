@@ -9,7 +9,9 @@ export const threatLabel: Record<ThreatType, string> = {
 export const statusLabel: Record<ThreatStatus | 'unknown', string> = {
   pending: 'На модерации', confirmed: 'Подтверждена', rejected: 'Отклонена', unknown: 'Нет совпадения',
 }
-export const sourceLabel = { community: 'Сообщество', admin: 'Модератор', demo: 'Демо' }
+export const sourceLabel = {
+  community: 'Сообщество', admin: 'Модератор', demo: 'Демо', phishing_db: 'Phishing.Database',
+}
 export const numberFormat = new Intl.NumberFormat('ru-RU')
 export function dateText(value: string | null | undefined, detailed = false, timeZone?: string) {
   if (!value) return '—'

@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ..config import settings
 from ..models import LoginSession, User
+from ..repositories.queries import lock_user
 from ..schemas import Credentials, CredentialsUpdate, Registration
 from ..security.limits import limit
 from ..security.passwords import hash_password, needs_rehash, validate_new_password, verify_password
@@ -19,7 +20,6 @@ from ..security.sessions import (
     user_view,
 )
 from ..services.moderation import audit
-from ..services.progress import lock_user
 
 router = APIRouter(prefix="/auth", tags=["Сессии"])
 

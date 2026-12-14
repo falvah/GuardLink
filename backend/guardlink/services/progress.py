@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from ..models import Achievement, Threat, ThreatReward, UrlCheck, User, UserAchievement
+from ..models import Achievement, Threat, ThreatReward, UrlCheck, UserAchievement
 
 LEVELS = (
     (0, "Новичок"),
@@ -13,15 +13,6 @@ LEVELS = (
     (5000, "Эксперт по безопасности"),
 )
 THREAT_XP = 100
-
-
-def lock_user(db: Session, user_id: int):
-    return db.scalar(
-        select(User)
-        .where(User.id == user_id)
-        .with_for_update(key_share=True)
-        .execution_options(populate_existing=True)
-    )
 
 
 def metrics(db: Session, user_id: int) -> dict[str, int]:

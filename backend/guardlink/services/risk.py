@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -8,7 +9,6 @@ import tldextract
 
 from ..security.urls import NormalizedURL
 from .brand_domains import BRANDS, REFERENCE_DOMAINS
-from .feeds import FEEDS
 
 EXTRACT_DOMAIN = tldextract.TLDExtract(
     suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
@@ -48,6 +48,14 @@ REDIRECT_PARAMETERS = {
 REDIRECT_PATH = re.compile(r"^/(?:redirect|out|external-link)/((?:https?:)?//.+)$", re.IGNORECASE)
 EXECUTABLE_SUFFIXES = {"exe", "msi", "scr", "pif", "cpl", "bat", "cmd", "vbs", "ps1", "hta"}
 DOCUMENT_SUFFIXES = {"pdf", "doc", "docx", "xls", "xlsx", "rtf", "txt", "png", "jpg", "jpeg"}
+ARCHIVED_FEED_LABELS = {"openphish": "OpenPhish", "phishing_database": "Phishing.Database"}
+DECEPTIVE_ADDRESS_SIGNALS = {
+    "brand",
+    "brand_subdomain",
+    "confusable",
+    "domain_in_subdomain",
+    "disguised_file",
+}
 
 REASON_META = {
     "length": ("Длинный URL", "Эвристика"),
@@ -68,9 +76,10 @@ REASON_META = {
     "redirect": ("Внешний адрес для перехода", "Эвристика"),
     "disguised_file": ("Файл с двойным расширением", "Эвристика"),
     "executable": ("Расширение исполняемого файла", "Эвристика"),
+    "combined": ("Подмена адреса или файла вместе с призывом к действию", "Эвристика"),
     "archive": ("Исторический сигнал", "Архив проверки"),
     "local": ("Подтверждённая угроза", "База GuardLink"),
-    **{feed.code: ("Известная фишинговая ссылка", feed.label) for feed in FEEDS},
+    **{code: ("Историческое совпадение", name) for code, name in ARCHIVED_FEED_LABELS.items()},
 }
 
 
@@ -139,12 +148,18 @@ def domain_parts(host: str) -> tldextract.ExtractResult:
     return replace(parts, subdomain=subdomain, domain=label, suffix=parts.domain)
 
 
-def website_identity(url: str) -> dict[str, str | None]:
+def website_identity(
+    url: str, *, catalog_lookup: Callable[[str], str | None] | None = None
+) -> dict[str, str | None]:
     host = urlsplit(url).hostname or ""
     reference = host.removeprefix("www.")
+    source = catalog_lookup(reference) if catalog_lookup else None
+    if source is None and reference in REFERENCE_DOMAINS:
+        source = "guardlink"
     return {
         "domain": domain_parts(host).top_domain_under_public_suffix or host,
-        "catalog_domain": reference if reference in REFERENCE_DOMAINS else None,
+        "catalog_domain": reference if source else None,
+        "catalog_source": source,
     }
 
 
@@ -322,25 +337,33 @@ def heuristics(data: NormalizedURL) -> list[Reason]:
 
 
 def calculate(
-    data: NormalizedURL, *, confirmed: bool, matched: frozenset[str] | set[str] = frozenset(), rules=None
+    data: NormalizedURL, *, confirmed: bool, rules: list[Reason] | None = None
 ) -> tuple[int, list[Reason]]:
+    rules = heuristics(data) if rules is None else rules
+    signals = {reason.code for reason in rules}
+    combined = "lure_phrase" in signals and bool(signals & DECEPTIVE_ADDRESS_SIGNALS)
+    if combined:
+        rules = [
+            *rules,
+            Reason(
+                "combined",
+                "Признак подмены сочетается с просьбой подтвердить данные, совершить платёж или получить возврат.",
+                15,
+            ),
+        ]
+    ceiling = 70 if combined else 50
     score = 0
     contributions = []
-    for reason in sorted(heuristics(data) if rules is None else rules, key=lambda item: -item.weight):
-        accepted = min(reason.weight, 50 - score)
+    for reason in sorted(rules, key=lambda item: -item.weight):
+        accepted = min(reason.weight, ceiling - score)
         contributions.append(replace(reason, weight=accepted))
         score += accepted
     if confirmed:
         weight = max(0, 95 - score)
-        contributions.append(Reason("local", "URL подтверждён модератором GuardLink.", weight))
+        contributions.append(
+            Reason("local", "URL зарегистрирован как подтверждённая угроза в базе GuardLink.", weight)
+        )
         score += weight
-    for feed in FEEDS:
-        if feed.code in matched:
-            weight = max(0, 95 - score)
-            contributions.append(
-                Reason(feed.code, f"Адрес есть в списке фишинговых ссылок {feed.label}.", weight)
-            )
-            score += weight
     return score, contributions
 
 

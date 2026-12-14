@@ -53,6 +53,13 @@ class Url(Base):
     created_at: Mapped[datetime] = timestamp()
 
 
+class OfficialDomain(Base):
+    __tablename__ = "official_domains"
+
+    domain: Mapped[str] = mapped_column(String(253), primary_key=True)
+    source: Mapped[str] = mapped_column(String(24))
+
+
 class FeedSource(Base):
     __tablename__ = "feed_sources"
     code: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -101,7 +108,7 @@ class Threat(Base):
     __tablename__ = "threats"
     __table_args__ = (
         CheckConstraint("type IN ('phishing', 'malware', 'fraud', 'other')", name="threat_type"),
-        CheckConstraint("source IN ('community', 'admin', 'demo')", name="threat_source"),
+        CheckConstraint("source IN ('community', 'admin', 'demo', 'phishing_db')", name="threat_source"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     url_id: Mapped[int] = mapped_column(ForeignKey("urls.id"), unique=True)
